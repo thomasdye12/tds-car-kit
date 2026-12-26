@@ -20,6 +20,9 @@ final class LocalWebDisplay {
     private var audioChannels: UInt8 = 2
     private let decoder = WebFrameDecoder()
     private(set) var pin = String(format: "%06d", Int.random(in: 0...999999))
+    private var failedPINs = 0
+    /// Called when the code changes after repeated wrong guesses (the shown link must refresh).
+    var onPINChanged: (() -> Void)?
     var onTouch: ((UInt16, UInt16, Bool) -> Void)?
     var onLog: ((String) -> Void)?
     var onReady: ((UInt16) -> Void)?
@@ -124,6 +127,9 @@ final class LocalWebDisplay {
         let parts = first.split(separator: " ")
         guard parts.count == 3, let url = URLComponents(string: "http://localhost\(parts[1])"),
               url.queryItems?.first(where: { $0.name == "pin" })?.value == pin else {
+            // Make guessing useless: a new code after 5 wrong tries.
+            failedPINs += 1
+            if failedPINs >= 5 { failedPINs = 0; pin = String(format: "%06d", Int.random(in: 0...999999)); onPINChanged?() }
             reply(connection, id: id, status: "403 Forbidden"); return
         }
         let path = url.path

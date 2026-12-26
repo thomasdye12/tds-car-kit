@@ -10,6 +10,10 @@ struct ReceiverConfiguration {
     var port: UInt16 = 7000
     var width = 1280
     var height = 720
+    /// iAP2 Wi-Fi security type sent to iOS: 2 = WPA2, 3 = WPA3 (incl. WPA2/WPA3 mixed).
+    var wifiSecurityType: UInt8 = 3
+    /// Receiver: allow a phone that has never paired to pair (otherwise only known phones).
+    var allowNewController = false
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
     var rightHandDrive = true

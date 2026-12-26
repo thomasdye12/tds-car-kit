@@ -34,7 +34,7 @@ final class BLEBootstrap: NSObject, CBPeripheralManagerDelegate, StreamDelegate 
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         guard active, peripheral === manager else { return }
         switch peripheral.state {
-        case .poweredOn: peripheral.publishL2CAPChannel(withEncryption: false)
+        case .poweredOn: peripheral.publishL2CAPChannel(withEncryption: true)
         case .unauthorized: fail("Bluetooth permission denied. Enable TDS Car Kit in system privacy settings.")
         case .unsupported: fail("Bluetooth peripheral/L2CAP unavailable on this runtime.")
         case .poweredOff: onLog?("Turn Bluetooth on to advertise the receiver.")
@@ -118,7 +118,7 @@ final class BLEBootstrap: NSObject, CBPeripheralManagerDelegate, StreamDelegate 
         guard let configuration else { return }
         send(type: 3, dictionary: [
             "wireless": .dictionary(["SSID": .string(configuration.ssid), "passphrase": .string(configuration.password),
-                "channel": .uint(UInt64(configuration.wifiChannel)), "securityType": .uint(configuration.password.isEmpty ? 0 : 2),
+                "channel": .uint(UInt64(configuration.wifiChannel)), "securityType": .uint(configuration.password.isEmpty ? 0 : UInt64(configuration.wifiSecurityType)),
                 "ipAddresses": .array([.string(configuration.address)])]),
             "port": .uint(UInt64(configuration.port)), "deviceID": .string(configuration.deviceID),
             "publicKey": .string(""), "sourceVersion": .string("509.11"), "sdkVersion": .string("26.0")

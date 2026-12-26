@@ -6,13 +6,16 @@ public enum AccessoryMessages {
         public let ssid: String
         public let password: String
         public let channel: UInt8
-        public init(ssid: String, password: String, channel: UInt8 = 36) throws {
+        /// iAP2 security type: 0 open, 2 WPA2 Personal, 3 WPA3 Personal (or WPA2/WPA3).
+        public let securityType: UInt8
+        public init(ssid: String, password: String, channel: UInt8 = 36, securityType: UInt8 = 2) throws {
             guard (1...32).contains(ssid.utf8.count), !ssid.contains("\0"),
                   password.isEmpty || ((8...63).contains(password.utf8.count) && !password.contains("\0")),
                   (1...196).contains(channel) else {
                 throw ProtocolError.malformed("Wi-Fi name, password or channel")
             }
             self.ssid = ssid; self.password = password; self.channel = channel
+            self.securityType = password.isEmpty ? 0 : securityType
         }
     }
     private static func string(_ id: UInt16, _ value: String) -> IAP2Parameter {
@@ -45,7 +48,7 @@ public enum AccessoryMessages {
             // Wireless group with single-byte channel and security fields.
             fields.append(try group(1, [string(0, wifi.ssid), string(1, wifi.password),
                 IAP2Parameter(id: 2, value: Data([wifi.channel])), string(3, address),
-                IAP2Parameter(id: 4, value: Data([wifi.password.isEmpty ? 0 : 2]))]))
+                IAP2Parameter(id: 4, value: Data([wifi.securityType]))]))
         }
         fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID), string(4, ""), string(5, "509.11")]
         return IAP2Message(id: 0x4301, parameters: fields)
