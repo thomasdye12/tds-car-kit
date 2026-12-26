@@ -15,16 +15,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let pairingWindow = SessionControl.PairingWindow()
     /// Paused by the user: no automatic start or reconnect until Resume.
     private var paused = false
-    /// iPhone: after Resume, reconnect to this iPad as soon as it is found.
-    private var pendingResumeID: String?
+    private var resumeRequested = false
     /// Stopped by the user: nothing starts or reconnects automatically until they start it again.
     private var userStopped = false
     private let stopButton = UIButton(type: .system)
     private var pairRowView: UIView?
     private var securityRowView: UIView?
+    private var retryCount = 0
+    private var retryTimer: Timer?
+    private var stableTimer: Timer?
+    private var lostCheck: DispatchWorkItem?
     private let securityControl = UISegmentedControl(items: ["WPA2", "WPA3 / WPA2-WPA3"])
     private let allowPairSwitch = UISwitch()
     /// Watches the chosen iPad while connected, to reconnect when it restarts.
+    private let watchBrowser = TDSCarKitReceiverBrowser()
+    private var watchedTargetLost = false
+    private let autoSwitch = UISwitch()
+    private var autoConnectPending = true
+    private var lastAutoAttempt = Date.distantPast
     private var remoteTarget: TDSCarKitReceiverBrowser.Target?
     private let modeControl = UISegmentedControl(items: ["Receive", "This iPhone", "Send to iPad"])
     private var modeCards: [UIButton] = []
@@ -231,6 +239,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         hotspotNote.font = .preferredFont(forTextStyle: .footnote); hotspotNote.textColor = .secondaryLabel; hotspotNote.numberOfLines = 0
         hotspotNote.text = "For iPhone hotspot: enable Personal Hotspot in Settings and connect the iPad to it. Keep a Wi-Fi profile saved here for the CarPlay handshake. Hotspot passwords are managed by iOS."
         settingsStack.addArrangedSubview(hotspotNote)
+        autoSwitch.isOn = UserDefaults.standard.object(forKey: "autoConnect") as? Bool ?? true
+        autoSwitch.addTarget(self, action: #selector(autoChanged), for: .valueChanged)
+        let autoLabel = UILabel(); autoLabel.numberOfLines = 0; autoLabel.font = .preferredFont(forTextStyle: .footnote)
+        autoLabel.text = isPad ? "Start the display automatically when the app opens" : "Connect to the iPad automatically"
+        let autoRow = UIStackView(arrangedSubviews: [autoLabel, autoSwitch]); autoRow.spacing = 12
+        settingsStack.insertArrangedSubview(autoRow, at: 1)
         if isPad {
             allowPairSwitch.isOn = false   // never persisted: opt in each time
             let pairLabel = UILabel(); pairLabel.numberOfLines = 0; pairLabel.font = .preferredFont(forTextStyle: .footnote)
@@ -446,7 +460,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.log("CarPlay session closed")
             self.stop()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                guard let self, !self.running, !self.paused, !self.userStopped, self.identity != nil else { return }
+                guard let self, !self.running, !self.paused, !self.userStopped, self.autoSwitch.isOn, self.identity != nil else { return }
                 self.toggleReceiver()
             }
         }
@@ -472,12 +486,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self?.receiverPicker.setTitle("\(target.name) · \(target.address)", for: .normal)
                 }
             })
-            // Resume: reconnect to the same iPad once it shows up.
-            if let id = self.pendingResumeID, let target = targets.first(where: { $0.deviceID.caseInsensitiveCompare(id) == .orderedSame }) {
-                self.pendingResumeID = nil; self.remoteTarget = target
-                self.receiverPicker.setTitle("\(target.name) · \(target.address)", for: .normal)
-                self.toggleReceiver()
-            }
+            self.autoConnectIfPossible(targets)
         }
         sameDevice.onStage = { [weak self] message in
             guard let self else { return }
@@ -491,6 +500,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self else { return }
             self.stop()
             self.statusLabel.text = message
+            if message.contains("rejected") { self.log("Not retrying: iOS rejected the accessory"); return }
+            self.scheduleRetry("Connection ended")
         }
         loadIdentity()
         loadWiFiPassword()
@@ -505,6 +516,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         #endif
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleCommand(_:)), name: CarKitCommands.notification, object: nil)
         keepAlive.onLog = { [weak self] in self?.log($0) }
         if UIDevice.current.userInterfaceIdiom == .pad {
             sessionControl.onLog = { [weak self] in self?.log($0) }
@@ -512,6 +524,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             receiver.pairingWindow = pairingWindow
             sessionControl.onHello = { [weak self] host in self?.pairingWindow.open(for: host) }
             sessionControl.start()
+        }
+        watchBrowser.onTargets = { [weak self] targets in self?.watchedTargetsChanged(targets) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            if let command = CarKitCommands.pending { CarKitCommands.pending = nil; self.perform(command) }
+            else { self.autoStartReceiverIfNeeded() }
         }
     }
     private func field(_ input: UITextField, title: String) -> UIView {
@@ -763,6 +781,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log("Requesting this iPhone’s CarPlay on \(target.name) at \(target.address):\(target.port)")
             UserDefaults.standard.set(target.deviceID, forKey: "lastReceiverID")
             UserDefaults.standard.set(target.address, forKey: "lastReceiverAddress")
+            stableTimer?.invalidate()
+            stableTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in self?.retryCount = 0 }
+            watchedTargetLost = false; watchBrowser.start()
             // Announce this phone first so the iPad lets it pair, then request CarPlay.
             SessionControl.sendHello(to: target.address) { [weak self] _ in
                 guard let self, self.running else { return }
@@ -832,6 +853,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             videoHeight.priority = .defaultLow
             videoHeight.isActive = true
         }
+        watchBrowser.stop(); stableTimer?.invalidate(); lostCheck?.cancel()
         running = false; receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         browserRequestedSize = nil
         webDisplay.resetStream()
@@ -910,18 +932,73 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         ipField.text = ReceiverConfiguration.personalHotspotAddress() ?? ReceiverConfiguration.localIPv4Addresses().first
+        autoConnectPending = true; retryCount = 0
         modeChanged()
         if browserStandbySwitch.isOn { webDisplay.start() }
+        autoStartReceiverIfNeeded()
     }
     @objc private func backgrounded() {
         if running { return }   // stay connected; the keep-alive is already running
         webDisplay.stop(); webURL = nil; webAddress.isHidden = true; copyWebAddressButton.isHidden = true
         receiverBrowser.stop()
     }
+    @objc private func autoChanged() {
+        UserDefaults.standard.set(autoSwitch.isOn, forKey: "autoConnect")
+        if autoSwitch.isOn { autoConnectPending = true; autoStartReceiverIfNeeded(); if !running { modeChanged() } }
+    }
+    /// iPad: start the receiver as soon as the app is open.
+    private func autoStartReceiverIfNeeded() {
+        guard UIDevice.current.userInterfaceIdiom == .pad, autoSwitch.isOn, !running, !paused, !userStopped, identity != nil else { return }
+        log("Starting the display automatically")
+        toggleReceiver()
+    }
+    /// iPhone: connect to the last iPad used (or the only one found).
+    private func autoConnectIfPossible(_ targets: [TDSCarKitReceiverBrowser.Target]) {
+        guard UIDevice.current.userInterfaceIdiom == .phone, autoSwitch.isOn || resumeRequested, autoConnectPending, !running, !paused, !userStopped,
+              modeControl.selectedSegmentIndex == 2, !targets.isEmpty,
+              Date().timeIntervalSince(lastAutoAttempt) > 4 else { return }
+        let last = UserDefaults.standard.string(forKey: "lastReceiverID") ?? ""
+        // Only the iPad chosen before (never a stranger's receiver on shared Wi-Fi).
+        guard !last.isEmpty, let target = targets.first(where: { $0.deviceID.caseInsensitiveCompare(last) == .orderedSame }) else { return }
+        autoConnectPending = false; resumeRequested = false; lastAutoAttempt = Date()
+        remoteTarget = target
+        receiverPicker.setTitle("\(target.name) · \(target.address)", for: .normal)
+        log("Connecting automatically to \(target.name)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, !self.running, self.remoteTarget == target else { return }
+            self.toggleReceiver()
+        }
+    }
+    /// While connected, a receiver that disappears and comes back (the iPad app
+    /// was closed or restarted) means the session is gone: reconnect.
+    private func watchedTargetsChanged(_ targets: [TDSCarKitReceiverBrowser.Target]) {
+        guard running, modeControl.selectedSegmentIndex == 2,
+              let id = UserDefaults.standard.string(forKey: "lastReceiverID") else { return }
+        let present = targets.contains { $0.deviceID.caseInsensitiveCompare(id) == .orderedSame }
+        if !present {
+            // Only count it lost if it stays gone (ignore brief mDNS blips and other receivers).
+            guard lostCheck == nil, !watchedTargetLost else { return }
+            let check = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.lostCheck = nil
+                self.watchedTargetLost = true; self.log("iPad display went away; waiting for it to return")
+            }
+            lostCheck = check
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: check)
+            return
+        }
+        lostCheck?.cancel(); lostCheck = nil
+        guard watchedTargetLost, autoSwitch.isOn, !paused, !userStopped else { return }
+        watchedTargetLost = false
+        log("iPad display is back; reconnecting")
+        endSessionOnIPad()
+        stop(); autoConnectPending = true; lastAutoAttempt = .distantPast
+        modeChanged()
+    }
     /// Ends CarPlay and holds off automatic reconnects until Resume.
     private func pauseConnection() {
         paused = true
-        pendingResumeID = nil
+        retryTimer?.invalidate(); retryTimer = nil; resumeRequested = false; autoConnectPending = false
         if UIDevice.current.userInterfaceIdiom == .phone {
             if running { stop() }
             endSessionOnIPad()   // always: the iPad may still be streaming even if we are not "running"
@@ -930,10 +1007,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         modeChanged()
     }
     /// Stop: end CarPlay and turn the connection off. Nothing restarts by itself until
-    /// the user taps Start/Connect again.
+    /// the user taps Start/Connect, runs Start TDS Car Kit, or relaunches the app.
     @objc private func stopEverything() {
         userStopped = true; paused = false
-        pendingResumeID = nil
+        retryTimer?.invalidate(); retryTimer = nil; resumeRequested = false; autoConnectPending = false
         if UIDevice.current.userInterfaceIdiom == .phone { endSessionOnIPad() }
         if running { stop() }
         log("CarPlay stopped")
@@ -947,15 +1024,29 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.log(ok ? "Asked the iPad to end CarPlay" : "Could not reach the iPad to end CarPlay")
         }
     }
+    /// Retries with growing gaps (2, 5, 15, 30, 60 s), then gives up until the app is reopened.
+    private func scheduleRetry(_ reason: String) {
+        guard UIDevice.current.userInterfaceIdiom == .phone, autoSwitch.isOn, !paused, !userStopped else { return }
+        let delays: [TimeInterval] = [2, 5, 15, 30, 60]
+        guard retryCount < delays.count else { log("\(reason); stopped retrying. Open the app or run Start TDS Car Kit to try again."); return }
+        let delay = delays[retryCount]; retryCount += 1
+        log("\(reason); retrying in \(Int(delay)) s (attempt \(retryCount) of \(delays.count))")
+        retryTimer?.invalidate()
+        retryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, !self.running, !self.paused else { return }
+            self.autoConnectPending = true; self.lastAutoAttempt = .distantPast
+            self.modeChanged()
+        }
+    }
     @objc private func securityChanged() {
         UserDefaults.standard.set(securityControl.selectedSegmentIndex == 0 ? 2 : 3, forKey: "wifiSecurityType")
     }
     private func resumeConnection() {
-        paused = false
+        paused = false; retryCount = 0
         log("Resuming CarPlay")
         if UIDevice.current.userInterfaceIdiom == .pad { toggleReceiver(); return }
         if modeControl.selectedSegmentIndex != 2 { modeControl.selectedSegmentIndex = 2 }
-        pendingResumeID = UserDefaults.standard.string(forKey: "lastReceiverID")
+        resumeRequested = true; autoConnectPending = true; lastAutoAttempt = .distantPast
         modeChanged()
     }
     /// iPad: the iPhone asked to end the session. Hang up, then listen again.
@@ -966,6 +1057,33 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self, !self.running, !self.paused, self.identity != nil else { return }
             self.toggleReceiver()
+        }
+    }
+    @objc private func handleCommand(_ note: Notification) {
+        guard let raw = note.object as? String, let command = CarKitCommands.Command(rawValue: raw) else { return }
+        CarKitCommands.pending = nil
+        perform(command)
+    }
+    private func perform(_ command: CarKitCommands.Command) {
+        switch command {
+        case .pause:
+            log("Pause requested from Shortcuts")
+            pauseConnection()
+        case .stop:
+            log("Stop requested from Shortcuts")
+            stopEverything()
+        case .start:
+            log("Start requested from Shortcuts")
+            paused = false; userStopped = false
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                if !running, identity != nil { toggleReceiver() }
+            } else {
+                if running { endSessionOnIPad(); stop() }
+                if modeControl.selectedSegmentIndex != 2 { modeControl.selectedSegmentIndex = 2 }
+                resumeRequested = true; retryCount = 0
+                autoConnectPending = true; lastAutoAttempt = .distantPast
+                modeChanged()
+            }
         }
     }
     @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
