@@ -123,6 +123,19 @@ final class CarPlayMediaSession {
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
         } catch { onLog?("Touch write failed: \(error)"); event.stop() }
     }
+    /// Asks the iPhone for a fresh key frame, used after the app returns from
+    /// the background so the picture recovers immediately.
+    func requestKeyFrame() { sendCommand(["type": "forceKeyFrame"]) }
+    func requestUI() { sendCommand(["type": "requestUI"]) }
+    private func sendCommand(_ command: [String: Any]) {
+        guard let event, let eventCipher else { return }
+        do {
+            let body = try PropertyListSerialization.data(fromPropertyList: command, format: .binary, options: 0)
+            cseq += 1
+            let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
+            try event.send(eventCipher.encrypt(Data(header.utf8) + body))
+        } catch { onLog?("Command write failed: \(error)") }
+    }
     func stop() {
         audio.values.forEach { $0.stop() }; audio.removeAll()
         eventListener?.stop(); videoListener?.stop(); event?.stop(); video?.stop(); timing?.stop()

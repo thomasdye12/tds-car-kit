@@ -8,9 +8,9 @@ enum CarPlayInfo {
     static func build(_ config: ReceiverConfiguration) -> [String: Any] {
         let area: [String: Any] = ["widthPixels": config.width, "heightPixels": config.height, "originXPixels": 0, "originYPixels": 0]
         var view = area; var safe = area; safe["drawUIOutsideSafeArea"] = true; view["safeArea"] = safe
-        let display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": 30,
-            "widthPixels": config.width, "heightPixels": config.height, "widthPhysical": 180,
-            "heightPhysical": Int((180.0 * Double(config.height) / Double(config.width)).rounded()),
+        let display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": config.maxFPS,
+            "widthPixels": config.width, "heightPixels": config.height, "widthPhysical": config.physicalWidthMM,
+            "heightPhysical": Int((Double(config.physicalWidthMM) * Double(config.height) / Double(config.width)).rounded()),
             "features": 8, "primaryInputDevice": 1, "viewAreas": [view], "initialViewArea": 0]
         let resource: [String: Any] = ["resourceID": 1, "transferType": 1, "transferPriority": 100,
             "takeConstraint": 100, "borrowConstraint": 100, "unborrowConstraint": 100]
@@ -26,6 +26,18 @@ enum CarPlayInfo {
             "bluetoothIDs": [config.deviceID], "name": config.name, "rightHandDrive": config.rightHandDrive,
             "keepAliveLowPower": false, "keepAliveSendStatsAsBody": false, "modes": modes,
             "displays": [display], "hidDevices": [hid]]
+        // A car can put its own icon on the CarPlay Home Screen; tapping it hands
+        // the screen to the car (here: the TDS Car Kit controls on the iPad).
+        let icons: [[String: Any]] = [("AppIcon60x60@2x", 120), ("AppIcon60x60@3x", 180)].compactMap { name, size in
+            guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+                  let data = try? Data(contentsOf: url) else { return nil }
+            return ["widthPixels": size, "heightPixels": size, "prerendered": true, "imageData": data]
+        }
+        if !icons.isEmpty {
+            info["oemIconVisible"] = true
+            info["oemIconLabel"] = "TDS Car Kit"
+            info["oemIcons"] = icons
+        }
         if config.audioEnabled {
             // Wireless CarPlay requires a compressed codec for every interactive
             // voice/alternate category, even when only music is currently playing.
