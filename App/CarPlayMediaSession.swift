@@ -126,6 +126,7 @@ final class CarPlayMediaSession {
     /// Asks the iPhone for a fresh key frame, used after the app returns from
     /// the background so the picture recovers immediately.
     func requestKeyFrame() { sendCommand(["type": "forceKeyFrame"]) }
+    func requestUI() { sendCommand(["type": "requestUI"]) }
     private func sendCommand(_ command: [String: Any]) {
         guard let event, let eventCipher else { return }
         do {

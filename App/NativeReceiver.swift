@@ -19,6 +19,8 @@ final class NativeReceiver {
     var onVideo: ((Data) -> Void)?
     var onPCM: ((AVAudioPCMBuffer) -> Void)?
     var onFailure: (() -> Void)?
+    /// true when iOS hands the main screen to the receiver (the TDS icon was tapped in CarPlay).
+    var onScreenOwnedByReceiver: ((Bool) -> Void)?
     var onPairingRefused: (() -> Void)?
     /// Phones that announced themselves through TDS Car Kit; only they may pair.
     var pairingWindow: SessionControl.PairingWindow?
@@ -127,6 +129,10 @@ final class NativeReceiver {
         DispatchQueue.main.async { [weak self] in self?.onFailure?() }
     }
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+    /// Asks the iPhone to show CarPlay again (like a car's CarPlay button).
+    func requestUI() {
+        queue.async { [weak self] in self?.sessions.values.first(where: { $0.media != nil })?.media?.requestUI() }
+    }
     func requestKeyFrame() {
         queue.async { [weak self] in self?.sessions.values.first(where: { $0.media != nil })?.media?.requestKeyFrame() }
     }
@@ -262,6 +268,10 @@ final class NativeReceiver {
                             return "\(key)=\(value)"
                         }
                         log("CarPlay resource: \(fields.joined(separator: ", "))")
+                        if (resource["resourceID"] as? NSNumber)?.intValue == 1, let entity = (resource["entity"] as? NSNumber)?.intValue {
+                            let owned = entity == 2
+                            DispatchQueue.main.async { [weak self] in self?.onScreenOwnedByReceiver?(owned) }
+                        }
                     }
                 }
 

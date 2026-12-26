@@ -25,14 +25,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var retryTimer: Timer?
     private var stableTimer: Timer?
     private var lostCheck: DispatchWorkItem?
+    /// iPad: iOS handed the main screen to the receiver (TDS icon tapped in CarPlay).
+    private var ownedByReceiver = false
     private let securityControl = UISegmentedControl(items: ["WPA2", "WPA3 / WPA2-WPA3"])
     private let allowPairSwitch = UISwitch()
+    private let overlayOpacitySlider = UISlider()
     /// Watches the chosen iPad while connected, to reconnect when it restarts.
     private let watchBrowser = TDSCarKitReceiverBrowser()
     private var watchedTargetLost = false
     private let autoSwitch = UISwitch()
     private var autoConnectPending = true
     private var lastAutoAttempt = Date.distantPast
+    private let resolutionControl = UISegmentedControl(items: ["960", "1280", "1600", "1920"])
+    private let interfaceSizeControl = UISegmentedControl(items: ["Larger", "Standard", "Smaller"])
+    private let frameRateControl = UISegmentedControl(items: ["30 fps", "60 fps"])
+    private var displayRows: [UIView] = []
+    private static let resolutionWidths = [960, 1280, 1600, 1920]
+    private static let interfaceWidthsMM = [130, 180, 260]   // Larger, Standard, Smaller
     private var remoteTarget: TDSCarKitReceiverBrowser.Target?
     private let modeControl = UISegmentedControl(items: ["Receive", "This iPhone", "Send to iPad"])
     private var modeCards: [UIButton] = []
@@ -260,6 +269,29 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let secRow = UIStackView(arrangedSubviews: [secLabel, securityControl, secNote]); secRow.axis = .vertical; secRow.spacing = 8; securityRowView = secRow
             networkFields.append(secRow); settingsStack.addArrangedSubview(secRow)
         }
+        if isPad {
+            let defaults = UserDefaults.standard
+            resolutionControl.selectedSegmentIndex = Self.resolutionWidths.firstIndex(of: defaults.object(forKey: "displayWidth") as? Int ?? 1280) ?? 1
+            interfaceSizeControl.selectedSegmentIndex = Self.interfaceWidthsMM.firstIndex(of: defaults.object(forKey: "displayPhysicalMM") as? Int ?? 180) ?? 1
+            frameRateControl.selectedSegmentIndex = (defaults.object(forKey: "displayFPS") as? Int ?? 30) == 60 ? 1 : 0
+            [resolutionControl, interfaceSizeControl, frameRateControl].forEach { $0.addTarget(self, action: #selector(displaySettingsChanged), for: .valueChanged) }
+            func row(_ title: String, _ control: UIView, _ note: String) -> UIView {
+                let label = UILabel(); label.text = title
+                let detail = UILabel(); detail.text = note; detail.numberOfLines = 0
+                detail.font = .preferredFont(forTextStyle: .footnote); detail.textColor = .secondaryLabel
+                let stack = UIStackView(arrangedSubviews: [label, control, detail]); stack.axis = .vertical; stack.spacing = 8
+                return stack
+            }
+            displayRows = [
+                row("Resolution (pixels wide)", resolutionControl, "Higher is sharper; lower is smoother on older iPads."),
+                row("Interface size", interfaceSizeControl, "How big CarPlay icons and text appear."),
+                row("Frame rate", frameRateControl, "60 fps is smoother but uses more battery and Wi-Fi. Changes apply the next time the display starts."),
+                row("Settings button visibility", overlayOpacitySlider, "How visible the gear over CarPlay is (bottom corner, opposite the dock). Tap it for Pause and Settings. The TDS Car Kit icon on the CarPlay Home Screen does the same.")]
+            overlayOpacitySlider.minimumValue = 0.05; overlayOpacitySlider.maximumValue = 1
+            overlayOpacitySlider.value = defaults.object(forKey: "overlayOpacity") as? Float ?? 0.5
+            overlayOpacitySlider.addTarget(self, action: #selector(overlayOpacityChanged), for: .valueChanged)
+            for (offset, item) in displayRows.enumerated() { settingsStack.insertArrangedSubview(item, at: 3 + offset) }
+        }
         contentStack = stack
         orientationControl.selectedSegmentIndex = UserDefaults.standard.bool(forKey: "portraitDisplay") ? 1 : 0
         orientationControl.addTarget(self, action: #selector(orientationChanged), for: .valueChanged)
@@ -282,6 +314,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         forgetPasswordButton.setTitle("Forget saved Wi-Fi password", for: .normal)
         forgetPasswordButton.addTarget(self, action: #selector(forgetWiFiPassword), for: .touchUpInside)
         settingsStack.addArrangedSubview(passwordStatus); settingsStack.addArrangedSubview(forgetPasswordButton)
+        // Group the Setup screen by importance: switches first, then display, then Wi-Fi.
+        func header(_ text: String) -> UILabel {
+            let label = UILabel(); label.text = text.uppercased()
+            label.font = .preferredFont(forTextStyle: .footnote).withSize(13); label.textColor = .secondaryLabel
+            return label
+        }
+        func divider() -> UIView {
+            let line = UIView(); line.backgroundColor = .separator
+            line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
+            return line
+        }
+        var ordered: [UIView] = [header("Automatic & connection"), autoRow, networkFields[5]]   // auto start/connect, audio
+        if let pairRowView { ordered.append(pairRowView) }
+        ordered.append(bluetoothSetupRow)
+        if !isPad { ordered.append(browserStandbySection) }
+        ordered.append(networkFields[4])                                                        // open network
+        ordered += [divider(), header("Display"), orientationRow, driveRow] + displayRows
+        ordered += [divider(), header("Wi-Fi network"), wifiWhy, networkButton] + Array(networkFields[0...3])
+        if let securityRowView { ordered.append(securityRowView) }
+        ordered += [passwordStatus, forgetPasswordButton, hotspotNote]
+        settingsStack.arrangedSubviews.forEach { settingsStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        ordered.forEach { settingsStack.addArrangedSubview($0) }
         startButton.configuration = .filled(); startButton.setTitle("Start receiver", for: .normal)
         startButton.addTarget(self, action: #selector(toggleReceiver), for: .touchUpInside)
         startButton.configuration?.cornerStyle = .large
@@ -398,6 +452,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if !self.displayedVideo {
                     self.displayedVideo = true; self.statusLabel.text = "Receiving CarPlay video"
                     self.fullscreenButton.isHidden = false
+                    self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Back to CarPlay", style: .done,
+                        target: self, action: #selector(self.backToCarPlay))
                     self.log("Video data delivered to the native display layer")
                     // Insurance against a corrupt first picture: ask for clean frames as video starts.
                     for delay in [0.5, 2.0] {
@@ -458,11 +514,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onSessionsEnded = { [weak self] in
             guard let self, self.running, self.displayedVideo else { return }
             self.log("CarPlay session closed")
+            self.ownedByReceiver = false
             self.stop()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self, !self.running, !self.paused, !self.userStopped, self.autoSwitch.isOn, self.identity != nil else { return }
                 self.toggleReceiver()
             }
+        }
+        receiver.onScreenOwnedByReceiver = { [weak self] owned in
+            guard let self else { return }
+            self.ownedByReceiver = owned
+            self.log(owned ? "TDS Car Kit icon tapped in CarPlay" : "CarPlay took the screen back")
+            if owned { self.showCarKitPanel() } else { self.hideCarKitPanel() }
         }
         bluetooth.onFailure = { [weak self] message in
             self?.stop()
@@ -548,8 +611,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let portrait = UIDevice.current.userInterfaceIdiom == .pad && orientationControl.selectedSegmentIndex == 1
         let aspect = displayAspectHeight
         config.rightHandDrive = driveControl.selectedSegmentIndex == 1
-        config.width = portrait ? Int((1280 / aspect / 16).rounded()) * 16 : 1280
-        config.height = portrait ? 1280 : Int((1280 * aspect / 16).rounded()) * 16
+        let base = Double(UIDevice.current.userInterfaceIdiom == .pad ? Self.resolutionWidths[max(0, resolutionControl.selectedSegmentIndex)] : 1280)
+        config.width = portrait ? Int((base / aspect / 16).rounded()) * 16 : Int(base)
+        config.height = portrait ? Int(base) : Int((base * aspect / 16).rounded()) * 16
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            config.physicalWidthMM = Self.interfaceWidthsMM[max(0, interfaceSizeControl.selectedSegmentIndex)]
+            config.maxFPS = frameRateControl.selectedSegmentIndex == 1 ? 60 : 30
+        }
         if let requested = browserRequestedSize {
             let scale = min(1, 1920 / requested.width, 1200 / requested.height)
             config.width = max(320, Int((requested.width * scale / 16).rounded()) * 16)
@@ -583,6 +651,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             button.accessibilityTraits = selected ? [.button, .selected] : [.button]
         }
         if index == 2 { logView.text = lines.joined(separator: "\n") }
+        if index == 0, displayedVideo, running, UIDevice.current.userInterfaceIdiom == .pad { showFullscreen() }
     }
     @objc private func selectTabButton(_ sender: UIButton) { selectTab(sender.tag) }
     @objc private func dismissKeyboard() { view.endEditing(true) }
@@ -621,23 +690,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoSurface.translatesAutoresizingMaskIntoConstraints = false
         let settings = UIButton(type: .system); settings.configuration = .filled()
         settings.setImage(UIImage(systemName: "gearshape.fill"), for: .normal)
+        settings.alpha = CGFloat(UserDefaults.standard.object(forKey: "overlayOpacity") as? Float ?? 0.5)
+        settings.tag = 7701
         settings.accessibilityLabel = "TDS Car Kit menu"
         settings.showsMenuAsPrimaryAction = true
         settings.menu = UIMenu(children: [
+            UIAction(title: "Back to CarPlay", image: UIImage(systemName: "car")) { [weak self] _ in self?.backToCarPlay() },
             UIAction(title: "Pause CarPlay", image: UIImage(systemName: "pause.circle")) { [weak self] _ in self?.pauseConnection() },
             UIAction(title: "Stop", image: UIImage(systemName: "stop.circle"), attributes: .destructive) { [weak self] _ in self?.stopEverything() },
             UIAction(title: "Settings", image: UIImage(systemName: "gearshape")) { [weak self] _ in self?.showConnectionSettings() }])
         settings.translatesAutoresizingMaskIntoConstraints = false; container.addSubview(settings)
+        NSLayoutConstraint.activate([settings.widthAnchor.constraint(equalToConstant: 44), settings.heightAnchor.constraint(equalToConstant: 44)])
         fullscreenConstraints = [container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             container.trailingAnchor.constraint(equalTo: view.trailingAnchor), container.topAnchor.constraint(equalTo: view.topAnchor),
             container.bottomAnchor.constraint(equalTo: view.bottomAnchor), videoSurface.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             videoSurface.trailingAnchor.constraint(equalTo: container.trailingAnchor), videoSurface.topAnchor.constraint(equalTo: container.topAnchor),
             videoSurface.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            settings.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 8),
-            settings.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -8)]
+            settings.bottomAnchor.constraint(equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            // Opposite the CarPlay dock: the dock sits on the driver's side.
+            driveControl.selectedSegmentIndex == 1
+                ? settings.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor, constant: 8)
+                : settings.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -8)]
         NSLayoutConstraint.activate(fullscreenConstraints)
         navigationController?.setNavigationBarHidden(true, animated: false)
         setNeedsStatusBarAppearanceUpdate(); setNeedsUpdateOfHomeIndicatorAutoHidden()
+        if ownedByReceiver { showCarKitPanel() }
         if UIDevice.current.userInterfaceIdiom == .pad {
             setNeedsUpdateOfSupportedInterfaceOrientations()
             view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: supportedInterfaceOrientations)) { [weak self] _ in
@@ -845,7 +922,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.start(configuration: config, identity: identity)
     }
     private func stop() {
-        hideFullscreen(); fullscreenButton.isHidden = true
+        hideFullscreen(); fullscreenButton.isHidden = true; navigationItem.rightBarButtonItem = nil
         displayedVideo = false; videoSurface.reset(); videoSurface.isHidden = true
         if browserRequestedSize != nil {
             videoHeight.isActive = false
@@ -918,6 +995,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         openNetworkSwitch.isEnabled = value
         audioSwitch.isEnabled = value
         orientationControl.isEnabled = value
+        [resolutionControl, interfaceSizeControl, frameRateControl].forEach { $0.isEnabled = value }
         driveControl.isEnabled = value
         networkButton.isEnabled = value
         bluetoothSetupSwitch.isEnabled = value
@@ -945,6 +1023,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func autoChanged() {
         UserDefaults.standard.set(autoSwitch.isOn, forKey: "autoConnect")
         if autoSwitch.isOn { autoConnectPending = true; autoStartReceiverIfNeeded(); if !running { modeChanged() } }
+    }
+    @objc private func displaySettingsChanged() {
+        let defaults = UserDefaults.standard
+        defaults.set(Self.resolutionWidths[resolutionControl.selectedSegmentIndex], forKey: "displayWidth")
+        defaults.set(Self.interfaceWidthsMM[interfaceSizeControl.selectedSegmentIndex], forKey: "displayPhysicalMM")
+        defaults.set(frameRateControl.selectedSegmentIndex == 1 ? 60 : 30, forKey: "displayFPS")
     }
     /// iPad: start the receiver as soon as the app is open.
     private func autoStartReceiverIfNeeded() {
@@ -1011,6 +1095,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func stopEverything() {
         userStopped = true; paused = false
         retryTimer?.invalidate(); retryTimer = nil; resumeRequested = false; autoConnectPending = false
+        ownedByReceiver = false
         if UIDevice.current.userInterfaceIdiom == .phone { endSessionOnIPad() }
         if running { stop() }
         log("CarPlay stopped")
@@ -1038,6 +1123,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.modeChanged()
         }
     }
+    @objc private func backToCarPlay() {
+        showFullscreen()
+        if ownedByReceiver { hideCarKitPanel(); receiver.requestUI() }
+    }
     @objc private func securityChanged() {
         UserDefaults.standard.set(securityControl.selectedSegmentIndex == 0 ? 2 : 3, forKey: "wifiSecurityType")
     }
@@ -1058,6 +1147,39 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, !self.running, !self.paused, self.identity != nil else { return }
             self.toggleReceiver()
         }
+    }
+    /// Shown when the TDS Car Kit icon on the CarPlay Home Screen is tapped.
+    private func showCarKitPanel() {
+        guard let container = fullscreenContainer, container.viewWithTag(7702) == nil else { return }
+        let panel = UIView(); panel.tag = 7702
+        panel.backgroundColor = UIColor.black.withAlphaComponent(0.92)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(panel)
+        func button(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> UIButton {
+            var config = UIButton.Configuration.filled(); config.title = title
+            config.image = UIImage(systemName: symbol); config.imagePadding = 10; config.cornerStyle = .large
+            config.contentInsets = NSDirectionalEdgeInsets(top: 20, leading: 28, bottom: 20, trailing: 28)
+            return UIButton(configuration: config, primaryAction: UIAction { _ in action() })
+        }
+        let title = UILabel(); title.text = "TDS Car Kit"; title.font = .preferredFont(forTextStyle: .largeTitle); title.textColor = .white
+        let back = button("Back to CarPlay", "car.fill") { [weak self] in self?.backToCarPlay() }
+        let pause = button("Pause CarPlay", "pause.circle") { [weak self] in self?.pauseConnection() }
+        let settings = button("Settings", "gearshape") { [weak self] in self?.showConnectionSettings() }
+        let stopAll = button("Stop", "stop.circle") { [weak self] in self?.stopEverything() }
+        pause.configuration?.baseBackgroundColor = .systemGray; settings.configuration?.baseBackgroundColor = .systemGray
+        stopAll.configuration?.baseBackgroundColor = .systemRed
+        let stack = UIStackView(arrangedSubviews: [title, back, pause, stopAll, settings])
+        stack.axis = .vertical; stack.spacing = 18; stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false; panel.addSubview(stack)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: container.leadingAnchor), panel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            panel.topAnchor.constraint(equalTo: container.topAnchor), panel.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            stack.centerXAnchor.constraint(equalTo: panel.centerXAnchor), stack.centerYAnchor.constraint(equalTo: panel.centerYAnchor)])
+    }
+    private func hideCarKitPanel() { fullscreenContainer?.viewWithTag(7702)?.removeFromSuperview() }
+    @objc private func overlayOpacityChanged() {
+        UserDefaults.standard.set(overlayOpacitySlider.value, forKey: "overlayOpacity")
+        fullscreenContainer?.viewWithTag(7701)?.alpha = CGFloat(overlayOpacitySlider.value)
     }
     @objc private func handleCommand(_ note: Notification) {
         guard let raw = note.object as? String, let command = CarKitCommands.Command(rawValue: raw) else { return }
