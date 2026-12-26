@@ -14,6 +14,13 @@ final class H264Surface: UIView {
     private var awaitingKeyframe = false
     var onLog: ((String) -> Void)?
     var onTouch: ((CGPoint, Bool) -> Void)?
+    /// Called (at most once a second) when the picture needs a fresh key frame.
+    var onNeedsKeyframe: (() -> Void)?
+    private var lastKeyframeRequest = Date.distantPast
+    private func requestKeyframe() {
+        guard Date().timeIntervalSince(lastKeyframeRequest) > 1 else { return }
+        lastKeyframeRequest = Date(); onNeedsKeyframe?()
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame); backgroundColor = .black; display.videoGravity = .resizeAspect
@@ -23,6 +30,13 @@ final class H264Surface: UIView {
         display.stopRequestingMediaData(); requesting = false
         pending.removeAll(); pendingBytes = 0; awaitingKeyframe = false
         display.flushAndRemoveImage(); format = nil; sps = nil; pps = nil
+    }
+    /// Drops whatever the layer holds (it fails while the app is in the
+    /// background) and waits for the next key frame.
+    func recover() {
+        pending.removeAll(); pendingBytes = 0
+        display.flush(); awaitingKeyframe = true
+        requestKeyframe()
     }
     func enqueue(accessUnit: Data) throws {
         dispatchPrecondition(condition: .onQueue(.main))
@@ -49,6 +63,8 @@ final class H264Surface: UIView {
             display.stopRequestingMediaData(); requesting = false
             pending.removeAll(); pendingBytes = 0
             display.flush(); format = newFormat
+            // Frames that follow new parameters only decode cleanly from a key frame.
+            awaitingKeyframe = true
         }
         guard !picture.isEmpty else { return }
         guard let format else { throw ProtocolError.malformed("H.264 frame arrived before SPS/PPS") }
@@ -59,7 +75,7 @@ final class H264Surface: UIView {
             onLog?("Video renderer recovering at next keyframe")
         }
         if awaitingKeyframe {
-            guard keyframe else { return }
+            guard keyframe else { requestKeyframe(); return }
             awaitingKeyframe = false
         }
         let bytes = try AnnexB.lengthPrefixed(picture)

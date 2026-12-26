@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import AVFoundation
+import CoreAudio
 import CryptoKit
 import Darwin
 import Network

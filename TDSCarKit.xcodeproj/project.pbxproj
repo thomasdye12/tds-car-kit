@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		07EF8DD12434049F891934CC /* App/LocalWebDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7703D9C81EB76F3EB54B3346 /* App/LocalWebDisplay.swift */; };
+		D1C0F3DD0BE894216FC7E7D7 /* App/BackgroundKeepAlive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 575E3399A1442CCAC5A79931 /* App/BackgroundKeepAlive.swift */; };
+		FF13CBBE4A0BE737C2749251 /* App/SessionControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52F9C640D80818E065802FB1 /* App/SessionControl.swift */; };
 		08372A6889FA534DBA21968A /* Sources/TDSCarKitCore/Vendor/BigInt/Square Root.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6F318F2887324E3221684BE /* Sources/TDSCarKitCore/Vendor/BigInt/Square Root.swift */; };
 		0EC86F455714F97754ED72C4 /* App/H264Surface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59DB484630DAD05A9DD9EA6F /* App/H264Surface.swift */; };
 		126D439CD3046DC754086477 /* Sources/TDSCarKitCore/Vendor/BigInt/GCD.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D9E496F6FDD084D2475F032 /* Sources/TDSCarKitCore/Vendor/BigInt/GCD.swift */; };
@@ -92,6 +94,8 @@
 		6E16358245C1D6E4C9ECD5FA /* App/SameDeviceProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SameDeviceProbe.swift; sourceTree = "<group>"; };
 		75E81123FE07B05287A2894B /* Sources/TDSCarKitCore/Vendor/BigInt/Codable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TDSCarKitCore/Vendor/BigInt/Codable.swift; sourceTree = "<group>"; };
 		7703D9C81EB76F3EB54B3346 /* App/LocalWebDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/LocalWebDisplay.swift; sourceTree = "<group>"; };
+		575E3399A1442CCAC5A79931 /* App/BackgroundKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/BackgroundKeepAlive.swift; sourceTree = "<group>"; };
+		52F9C640D80818E065802FB1 /* App/SessionControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SessionControl.swift; sourceTree = "<group>"; };
 		77EA498A0CBD1F760370C8D4 /* Sources/TDSCarKitCore/Vendor/BigInt/Prime Test.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/TDSCarKitCore/Vendor/BigInt/Prime Test.swift"; sourceTree = "<group>"; };
 		7CF469AB54702446B6BF13AC /* Sources/TDSCarKitCore/Binary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TDSCarKitCore/Binary.swift; sourceTree = "<group>"; };
 		826A5AE3BFE61047AD29D186 /* Sources/TDSCarKitCore/Vendor/BigInt/Subtraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TDSCarKitCore/Vendor/BigInt/Subtraction.swift; sourceTree = "<group>"; };
@@ -141,6 +145,8 @@
 				43A08A842E89C864862B3AB0 /* App/DirectAccessoryTransport.m */,
 				59DB484630DAD05A9DD9EA6F /* App/H264Surface.swift */,
 				7703D9C81EB76F3EB54B3346 /* App/LocalWebDisplay.swift */,
+				575E3399A1442CCAC5A79931 /* App/BackgroundKeepAlive.swift */,
+				52F9C640D80818E065802FB1 /* App/SessionControl.swift */,
 				07F56AF5C64640432F486F25 /* App/MediaSockets.swift */,
 				20D1B2651E00E520C5660692 /* App/NativeReceiver.swift */,
 				354FC70B8CB0A837B12B807B /* App/ReceiverConfiguration.swift */,
@@ -284,6 +290,8 @@
 				FD04C6B75D83204140C4DEEA /* App/DirectAccessoryTransport.m in Sources */,
 				0EC86F455714F97754ED72C4 /* App/H264Surface.swift in Sources */,
 				07EF8DD12434049F891934CC /* App/LocalWebDisplay.swift in Sources */,
+				D1C0F3DD0BE894216FC7E7D7 /* App/BackgroundKeepAlive.swift in Sources */,
+				FF13CBBE4A0BE737C2749251 /* App/SessionControl.swift in Sources */,
 				131430C6B0DCC43DDBA29FCD /* App/MediaSockets.swift in Sources */,
 				BE27C1336410F70E90F0F8CE /* App/NativeReceiver.swift in Sources */,
 				43112985E0A8F7FAAB956A9E /* App/ReceiverConfiguration.swift in Sources */,
